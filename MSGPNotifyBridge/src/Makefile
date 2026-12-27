@@ -9,7 +9,7 @@
 #   make -C MSGPNotifyBridge/src FINALPACKAGE=1
 #   -> MSGPNotifyBridge/src/.theos/obj/MSGPNotifyBridge.dylib
 
-TARGET := iphone:clang:latest:15.1
+TARGET := iphone:clang:27.3:15.1
 ARCHS  := arm64
 
 # Emptied on purpose, overriding anything inherited: this dylib is only ever

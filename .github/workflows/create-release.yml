@@ -27,9 +27,7 @@ permissions:
 jobs:
   draft-release:
     name: Build and open the draft release
-    # Ubuntu, exactly like the Build Tweak (.deb) workflow, and for the same
-    # reason: no macOS runner to wait for and nothing here needs Xcode.
-    runs-on: ubuntu-latest
+    runs-on: xcode-27
     env:
       THEOS: ${{ github.workspace }}/theos
     steps:

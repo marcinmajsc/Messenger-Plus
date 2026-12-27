@@ -33,11 +33,7 @@ concurrency:
 jobs:
   build:
     name: Build tweak (.deb)
-    # Ubuntu, not macOS. A macOS runner is scarce enough that a run can sit in
-    # the queue longer than it takes to build, and nothing here needs Xcode:
-    # Theos cross-compiles with its own Linux toolchain and a downloaded
-    # iPhoneOS SDK. Verified by building every variant this way.
-    runs-on: ubuntu-latest
+    runs-on: xcode-27
     env:
       THEOS: ${{ github.workspace }}/theos
     steps:

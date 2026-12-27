@@ -31,10 +31,7 @@ concurrency:
 jobs:
   build:
     name: Inject tweak into IPA
-    # Ubuntu, not macOS: nothing on this path needs Xcode. Theos cross-compiles
-    # with its own Linux toolchain, and cyan ships a Linux insert_dylib, so the
-    # notification-service bridge is injected here too.
-    runs-on: ubuntu-latest
+    runs-on: xcode-27
     permissions:
       contents: write
     env:
@@ -54,21 +51,28 @@ jobs:
           exclude_inputs: display_name,bundle_id
 
       - name: Download and validate IPA
+        env:
+          IPA_URL: ${{ inputs.ipa_url }}
         run: |
+          set -euo pipefail
           mkdir -p test
-          wget "${{ inputs.ipa_url }}" --no-verbose -O test/com.facebook.Messenger.ipa
-
-          file_type=$(file --mime-type -b test/com.facebook.Messenger.ipa)
-          if [[ "$file_type" != "application/x-ios-app" && "$file_type" != "application/zip" ]]; then
-            echo "::error::Validation failed: the downloaded file is not a valid IPA (detected: $file_type). Make sure the URL is a direct download link, not a web page."
-            exit 1
-          fi
+          ipa=test/com.facebook.Messenger.ipa
+          curl --fail --silent --show-error --location --retry 3 --output "$ipa" -- "$IPA_URL"
+          python3 - "$ipa" <<'PYTHON'
+          import re, sys, zipfile
+          with zipfile.ZipFile(sys.argv[1]) as ipa:
+              if not any(re.fullmatch(r"Payload/[^/]+[.]app/Info[.]plist", name) for name in ipa.namelist()):
+                  sys.exit("::error::Missing application in the downloaded IPA.")
+          PYTHON
 
       - name: Set up Theos
         uses: ./.github/actions/setup-theos
 
       - name: Install cyan
-        run: pipx install --force https://github.com/asdfzxcvbn/pyzule-rw/archive/main.zip
+        run: |
+          python3 -m venv "$RUNNER_TEMP/cyan"
+          echo "$RUNNER_TEMP/cyan/bin" >> "$GITHUB_PATH"
+          "$RUNNER_TEMP/cyan/bin/python" -m pip install https://github.com/asdfzxcvbn/pyzule-rw/archive/main.zip
 
       - name: Build tweak and inject into IPA
         env:
