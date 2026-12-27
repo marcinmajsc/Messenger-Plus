@@ -77,7 +77,7 @@ jobs:
           BUNDLE_ID: ${{ inputs.bundle_id }}
         # --all builds every packaging scheme (rootless, rootfull, roothide and
         # the TrollFools zip); --ipa injects the rootless build into the IPA.
-        run: python3 build.py --all --ipa
+        run: python3 build.py --all --ipa --debug
 
       - name: Collect build outputs
         id: meta
