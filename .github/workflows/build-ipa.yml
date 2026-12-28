@@ -4,9 +4,8 @@ name: Build Messenger Plus (.ipa)
 #
 # We ship no decrypted Messenger IPA (we cannot, for legal reasons), so you provide
 # a direct download URL to your own. The workflow builds the tweak from source
-# (Theos), then reuses build.py to inject it — together with the custom app-icons
-# and the notification-service bridge — into your IPA with cyan and publishes the
-# result as a draft release.
+# (Theos), then reuses build.py to install the tweak, icons and selected
+# extension bridges before publishing the IPA as a draft release.
 
 on:
   workflow_dispatch:
@@ -22,6 +21,16 @@ on:
         default: ""
         required: false
         type: string
+
+      extension_bridge:
+        description: "Share storage with widgets and other app extensions"
+        type: boolean
+        default: true
+
+      nse_bridge:
+        description: "Enable the notification service bridge"
+        type: boolean
+        default: false
 
 # Only one injection run per branch at a time; a newer run cancels the older one.
 concurrency:
@@ -48,7 +57,7 @@ jobs:
       - name: Hide sensitive inputs
         uses: levibostian/action-hide-sensitive-inputs@v1
         with:
-          exclude_inputs: display_name,bundle_id
+          exclude_inputs: display_name,bundle_id,extension_bridge,nse_bridge
 
       - name: Download and validate IPA
         env:
@@ -79,11 +88,11 @@ jobs:
           # cyan (-b) rewrites the app's bundle id. The tweak is bundle-id-agnostic
           # (see MSGPEntry.xm), so it activates whatever id you choose here.
           BUNDLE_ID: ${{ inputs.bundle_id }}
+          EXTENSION_BRIDGE: ${{ inputs.extension_bridge && '1' || '0' }}
+          NSE_BRIDGE: ${{ inputs.nse_bridge && '1' || '0' }}
         # --all builds every packaging scheme (rootless, rootfull, roothide and
         # the TrollFools zip); --ipa injects the rootless build into the IPA.
-        run: |
-          export NSE_BRIDGE=0
-          python3 build.py --all --ipa --debug
+        run: python3 build.py --all --ipa --debug
 
       - name: Collect build outputs
         id: meta

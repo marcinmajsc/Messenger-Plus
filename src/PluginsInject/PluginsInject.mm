@@ -1,10 +1,25 @@
 // Constructor: install the SecItem* rebinds and warm what they consult.
 
+#import <mach-o/dyld.h>
 #import <objc/runtime.h>
+#include <string.h>
 
 #import "Header.h"
 
 NSString *bundleId;
+
+// Some signing tools add a second copy of the SecItem hooks after packaging.
+// Check the images already mapped at launch, regardless of constructor order.
+static BOOL msgpZXPluginsInjectLoaded(void) {
+	uint32_t count = _dyld_image_count();
+	for (uint32_t i = 0; i < count; ++i) {
+		const char *path = _dyld_get_image_name(i);
+		if (!path) continue;
+		const char *slash = strrchr(path, '/');
+		if (strcmp(slash ? slash + 1 : path, "zxPluginsInject.dylib") == 0) return YES;
+	}
+	return NO;
+}
 
 // For when the keychain cannot answer, above all a locked device: iOS places an
 // item with no explicit group in the first keychain-access-groups entry.
@@ -55,6 +70,13 @@ __attribute__((constructor)) static void PluginsInjectInit() {
 #endif
 
 	bundleId = [[NSBundle mainBundle] bundleIdentifier];
+
+	// Two fishhook chains can end up calling one another indefinitely.
+	// Leave Keychain to zx when it is present in this process.
+	if (msgpZXPluginsInjectLoaded()) {
+		PILog(@"zxPluginsInject loaded, skipping Messenger Plus Keychain hooks");
+		return;
+	}
 
 	// Settled before the rebinds: its XPC round trip to lsd must not start
 	// inside a keychain call, and it decides whether this layer acts at all.

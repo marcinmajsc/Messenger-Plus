@@ -122,6 +122,16 @@ Messenger, so keep it that way and do not publish it.
 The workflow reuses [`build.py`](build.py) in the cloud to inject the tweak and
 custom app icons, all fakesigned for sideloading.
 
+### Widgets and app extensions
+
+Start with a clean IPA and leave `zxPluginsInject` off when signing. The IPA
+workflow enables storage sharing for widgets and other extensions by default.
+The notification service has a separate switch, off by default. Check the
+`Bridging` lines in the build log to see which extensions received the library.
+The build can only process extensions that remain after cyan removes encrypted
+extensions. Keep the widgets when signing and use profiles that grant the app
+and its extensions the same shared App Group and Keychain access group.
+
 ## 🛠️ Building from Source & Automated Injection
 
 This project requires [Theos](https://theos.dev) to build. Ensure you have it installed and configured.
@@ -163,11 +173,11 @@ This project requires [Theos](https://theos.dev) to build. Ensure you have it in
      The same `cyan` run also:
      - merges any custom app icons (`msgplus_*.png` in `resources/logo/`) into
        `CFBundleAlternateIcons`, preserving Messenger's native icons;
-     - fakesigns every injected binary for sideloading;
-     - builds `MSGPNotifyBridge/src` and adds the resulting dylib to the app's
-       `NotificationServiceExtension.appex` (see
-       [below](#-notifications-on-sideloaded-builds)); skip it with
-       `NSE_BRIDGE=0 python3 build.py`.
+     - fakesigns every injected binary for sideloading.
+   - After cyan, `build.py` builds [MSGPNotifyBridge](MSGPNotifyBridge/README.md)
+     once for the selected extensions. Local builds enable both options by
+     default. Set `EXTENSION_BRIDGE=0` to skip widgets and other non-service
+     extensions or `NSE_BRIDGE=0` to skip the notification service.
 
 
 <details>
@@ -189,7 +199,7 @@ This writes a per-machine `.clangd` (with your theos path and SDK baked in) and 
 
 Whether a sideloaded build delivers real notifications or just
 *"You have a new notification"* depends on your signing certificate. `cyan` injects
-into the main binary only, so a slim bridge dylib is added to Messenger's
+into the main binary only. Enabling the notification bridge adds a dylib to Messenger's
 `NotificationServiceExtension.appex` to expand each push into real text when the
 certificate allows it. See **[SECURITY.md](SECURITY.md)** for account-safety notes.
 
@@ -198,7 +208,7 @@ certificate allows it. See **[SECURITY.md](SECURITY.md)** for account-safety not
 ## 🏗️ Project Architecture
 
 ```text
-├── MSGPNotifyBridge     # Slim dylib injected into NotificationServiceExtension.appex (session bridge)
+├── MSGPNotifyBridge     # Shared extension storage and notification service handlers
 ├── Localizations        # UI strings (Base / English; the generator can emit more languages)
 ├── resources            # Assets (app icons, SVGs, and the asset bundle)
 │   ├── bundle           # Compiled UI images and tweak resources

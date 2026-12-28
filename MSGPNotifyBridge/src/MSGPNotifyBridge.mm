@@ -1,5 +1,5 @@
-// The slim half of the sideload-compat layer, for Messenger's notification
-// service extension rather than the full tweak.
+// Shared storage for Messenger's app extensions. Only the notification
+// service installs the push handlers below.
 //
 // A push carries no text: the extension resolves the session, reads the message
 // out of the Msys store in its App Group and rewrites the notification. A
@@ -250,6 +250,14 @@ __attribute__((constructor)) static void MSGPNotifyBridgeInit() {
 			             @selector(_initWithSuiteName:container:),
 			             @selector(initMSGPWithSuiteName:container:));
 
+		// Widgets and share extensions only need the two storage redirects
+		// above and the Keychain support installed by PluginsInject.mm.
+		NSDictionary *extension = NSBundle.mainBundle.infoDictionary[@"NSExtension"];
+		if (![extension isKindOfClass:NSDictionary.class] ||
+		    ![extension[@"NSExtensionPointIdentifier"] isEqual:@"com.apple.usernotifications.service"]) {
+			return;
+		}
+
 		// Resolve the shared container once, up front, so Messenger's dedup
 		// queue never pins its "already shown" buffer to this process's private
 		// Documents fallback. See msgpWarmSharedContainer.
@@ -259,10 +267,7 @@ __attribute__((constructor)) static void MSGPNotifyBridgeInit() {
 		             @selector(addNotificationRequest:withCompletionHandler:),
 		             @selector(msgp_addNotificationRequest:withCompletionHandler:));
 
-		NSDictionary *extension = NSBundle.mainBundle.infoDictionary[@"NSExtension"];
-		NSString *principal = [extension isKindOfClass:NSDictionary.class]
-		                          ? extension[@"NSExtensionPrincipalClass"]
-		                          : nil;
+		NSString *principal = extension[@"NSExtensionPrincipalClass"];
 		Class service = principal.length ? NSClassFromString(principal) : Nil;
 		if (!service) service = objc_getClass("FBNotificationService");
 		if (service) {

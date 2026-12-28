@@ -1,6 +1,5 @@
-# MSGPNotifyBridge.dylib - the notification-extension half of the sideload
-# compatibility layer. Built separately and injected into
-# MessengerNotificationServiceExtension.appex by build.py.
+# MSGPNotifyBridge.dylib is built once for the selected app extensions.
+# Only the notification service activates the push handlers.
 #
 # DELIBERATELY NOT A TARGET OF THE ROOT MAKEFILE. A second target there would
 # be packaged into the .deb, and cyan would then inject this dylib into the
@@ -49,9 +48,8 @@ ifeq ($(MSGP_DIAG),1)
 MSGPNotifyBridge_CFLAGS += -DMSGP_DIAG=1 -I../../src/Core
 endif
 
-# No UIKit and no Cydia Substrate. MobileCoreServices is only here to make
-# sure LSBundleProxy is loaded inside an extension; UserNotifications is what
-# the extension is built on, so it costs nothing.
+# MobileCoreServices provides LSBundleProxy in extension processes.
+# The push handlers also require UserNotifications.
 MSGPNotifyBridge_FRAMEWORKS = Foundation Security MobileCoreServices UserNotifications
 
 MSGPNotifyBridge_INSTALL_PATH = /Applications/Messenger.app/PlugIns/MessengerNotificationServiceExtension.appex

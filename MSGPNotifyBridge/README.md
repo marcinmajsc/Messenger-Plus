@@ -1,12 +1,17 @@
 # MSGPNotifyBridge
 
-The notification-extension half of Messenger Plus's sideload compatibility
-layer. `build.py` builds it as a standalone dylib and injects it into
-`MessengerNotificationServiceExtension.appex` inside the IPA. The main tweak,
-`MessengerPlus.dylib`, never loads into the extension, and this dylib never
-loads into the main app.
+`build.py` builds one standalone dylib for the selected app extensions.
+Widgets and other extensions use its App Group, preferences and Keychain
+redirects. Only `com.apple.usernotifications.service` activates the notification
+handlers and the container warm-up described below. The main app uses
+`MessengerPlus.dylib` for storage and never loads this bridge.
 
-## Why the extension needs its own dylib
+The IPA workflow enables widgets and other extensions by default and leaves
+the notification service disabled. Local builds enable both by default.
+Set `EXTENSION_BRIDGE=0` to skip non-service extensions or `NSE_BRIDGE=0` to
+skip the notification service. The settings are independent.
+
+## Why the notification service needs its own dylib
 
 A push notification for Messenger carries no readable text. iOS wakes the
 notification service extension, which opens the account session, reads the

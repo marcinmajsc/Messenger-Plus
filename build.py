@@ -12,9 +12,9 @@
 #                                     sitting in test/ alongside the tweak, and
 #                                     keep the on-device inspector at its latest
 #
-# An IPA build also injects MSGPNotifyBridge.dylib into Messenger's
-# notification service extension, which is what makes a push show its real
-# text instead of "You have a new notification". NSE_BRIDGE=0 skips that step.
+# The IPA bridge shares storage with widgets and other app extensions.
+# EXTENSION_BRIDGE=0 skips those targets. NSE_BRIDGE=0 independently skips
+# the notification service, the only target that also handles pushes.
 #   --ipa                             inject the rootless .deb into the Messenger IPA
 #   --no-ipa                          build the .deb package(s) only, no injection
 #   --both                            one build, both phones: jailbroken over SSH
@@ -501,16 +501,10 @@ class TweakBuilder:
         return results
 
 
-class NSEBridge:
-    # The notification-service half of the sideload layer. Messenger does not
-    # put a push's text where iOS can show it: the extension resolves the
-    # session, reads the message out of its Msys store and rewrites the
-    # notification. A re-signed extension holds neither that App Group nor
-    # Meta's keychain group, so it finds no session and iOS shows
-    # "You have a new notification". cyan injects into the main binary only, so
-    # the extension gets its own dylib, added here after cyan has run.
-    APPEX_REL = "Payload/Messenger.app/PlugIns/MessengerNotificationServiceExtension.appex"
-    APPEX_EXE = "MessengerNotificationServiceExtension"
+class ExtensionBridge:
+    # One build, one copy per selected extension. The app already has these
+    # redirects in MessengerPlus.dylib and must never load the bridge.
+    SERVICE_POINT = "com.apple.usernotifications.service"
     DYLIB_NAME = "MSGPNotifyBridge.dylib"
 
     def __init__(self, paths, debug=False):
@@ -518,19 +512,16 @@ class NSEBridge:
         self.debug = debug
 
     def build(self):
-        # Never fails the build: an IPA without the bridge still installs and
-        # still carries the tweak, it just shows generic notifications.
         for stale in (self.paths.bridge_built, self.paths.bridge_dylib):
             if stale.exists():
                 stale.unlink()
         Log.section()
-        Log.info("Building the notification-service bridge")
+        Log.info("Building the app extension bridge")
         res = subprocess.run(["make", "-C", str(self.paths.bridge_dir), "FINALPACKAGE=1"],
                              cwd=str(self.paths.root), env=self.paths.make_env(self.debug),
                              stdout=subprocess.DEVNULL, check=False)
         if res.returncode != 0 or not self.paths.bridge_built.is_file():
-            Log.warn("Could not build " + self.DYLIB_NAME + " - the IPA will carry no bridge.")
-            return None
+            raise SystemExit("error: could not build " + self.DYLIB_NAME)
         self.paths.packages.mkdir(parents=True, exist_ok=True)
         shutil.copy2(self.paths.bridge_built, self.paths.bridge_dylib)
         # theos mirrors the shared sources' relative paths into stamp dirs.
@@ -564,67 +555,90 @@ class NSEBridge:
         tool = Path(pkg) / "tools" / platform.system() / platform.machine() / "insert_dylib"
         return str(tool) if tool.is_file() and os.access(str(tool), os.X_OK) else None
 
-    def inject(self, ipa_path, dylib):
-        if not dylib or not Path(dylib).is_file():
+    @classmethod
+    def _targets(cls, ipa, service, others):
+        # Both the bundle directory and its executable can change names.
+        # Only direct app extensions are eligible, never the main executable.
+        names = set(ipa.namelist())
+        for name in sorted(names):
+            if not re.fullmatch(r"Payload/[^/]+[.]app/(PlugIns|Extensions)/[^/]+[.]appex/Info[.]plist", name):
+                continue
+            bundle = Path(name).parent
+            info = plistlib.loads(ipa.read(name))
+            extension = info.get("NSExtension")
+            point = extension.get("NSExtensionPointIdentifier") if isinstance(extension, dict) else None
+            if not isinstance(point, str) or not point:
+                Log.warn("Skipping " + bundle.name + " (missing NSExtensionPointIdentifier).")
+                continue
+            enabled = service if point == cls.SERVICE_POINT else others
+            if not enabled:
+                Log.info("Skipping " + bundle.name + " (" + point + " disabled).")
+                continue
+
+            binary = info.get("CFBundleExecutable")
+            if not isinstance(binary, str) or not binary or binary in (".", "..") or "/" in binary:
+                raise SystemExit("error: invalid CFBundleExecutable in " + name)
+            exe = bundle / binary
+            if str(exe) not in names:
+                raise SystemExit("error: missing extension executable " + str(exe))
+            if str(bundle / cls.DYLIB_NAME) in names:
+                raise SystemExit("error: " + bundle.name + " already has a bridge. Use a clean IPA.")
+            yield exe, point
+
+    def inject(self, ipa_path):
+        service = os.environ.get("NSE_BRIDGE") != "0"
+        others = os.environ.get("EXTENSION_BRIDGE") != "0"
+        if not (service or others):
+            Log.info("All app extension bridges disabled.")
             return
-        ldid = shutil.which("ldid")
-        if not ldid:
-            Log.warn("ldid not found - skipping the notification-service bridge.")
-            return
-        tool = self._insert_dylib_tool()
-        if not tool:
-            Log.warn("cyan's insert_dylib not found - skipping the notification-service bridge.")
-            return
 
-        ipa_abs = Path(ipa_path).resolve()
-        work = Path(tempfile.mkdtemp(prefix="msgp-nse-"))
-        new_ipa = work.parent / (ipa_abs.stem + "-nse.ipa")
-        try:
-            Log.section()
-            Log.info("Injecting " + self.DYLIB_NAME + " into " + self.APPEX_EXE + ".appex")
-            subprocess.run(["unzip", "-q", str(ipa_abs), "-d", str(work)], check=True)
+        ipa_path = Path(ipa_path).resolve()
+        with tempfile.TemporaryDirectory(prefix="msgp-extensions-") as temp:
+            work = Path(temp)
+            changed = []
+            with zipfile.ZipFile(ipa_path) as ipa:
+                targets = list(self._targets(ipa, service, others))
+                if not targets:
+                    Log.info("No eligible app extensions in the IPA after cyan.")
+                    return
+                ldid = shutil.which("ldid")
+                tool = self._insert_dylib_tool()
+                if not ldid or not tool:
+                    raise SystemExit("error: app extension injection requires ldid and cyan's insert_dylib.")
+                dylib = self.build()
+                subprocess.run([ldid, "-S", str(dylib)], check=True)
+                for relative, point in targets:
+                    Log.info("Bridging " + relative.parent.name + " (" + point + ")")
+                    exe = work / relative
+                    exe.parent.mkdir(parents=True, exist_ok=True)
+                    exe.write_bytes(ipa.read(str(relative)))
+                    exe.chmod(0o755)
+                    shutil.copy2(dylib, exe.parent / self.DYLIB_NAME)
 
-            appex = work / self.APPEX_REL
-            exe = appex / self.APPEX_EXE
-            if not exe.is_file():
-                Log.warn(self.APPEX_EXE + " is not in the IPA - skipping the bridge.")
-                return
+                    # insert_dylib removes the signature. Preserve each target's
+                    # own entitlements, never those of the previous extension.
+                    entitlements = subprocess.run(
+                        [ldid, "-e", str(exe)], stdout=subprocess.PIPE, check=True
+                    ).stdout
+                    sign = "-S"
+                    if entitlements.strip():
+                        path = work / "extension.entitlements"
+                        path.write_bytes(entitlements)
+                        sign += str(path)
+                    else:
+                        Log.warn("No entitlements found for " + relative.parent.name)
+                    subprocess.run(
+                        [tool, "--weak", "--inplace", "--all-yes",
+                         "@executable_path/" + self.DYLIB_NAME, str(exe)],
+                        stdout=subprocess.DEVNULL, check=True,
+                    )
+                    subprocess.run([ldid, sign, str(exe)], check=True)
+                    changed.extend([str(relative), str(relative.parent / self.DYLIB_NAME)])
 
-            # Captured before insert_dylib strips the signature: preserving the
-            # appex's own entitlements is what keeps it working where the
-            # original ones are intact.
-            ents = work / "nse.entitlements"
-            try:
-                with open(ents, "wb") as fh:
-                    subprocess.run([ldid, "-e", str(exe)], stdout=fh,
-                                   stderr=subprocess.DEVNULL, check=False)
-            except OSError:
-                pass
-
-            shutil.copy2(dylib, appex / self.DYLIB_NAME)
-            # Weak, so a missing dylib can never cost a notification.
-            subprocess.run([tool, "--weak", "--inplace", "--all-yes",
-                            "@executable_path/" + self.DYLIB_NAME, str(exe)],
-                           stdout=subprocess.DEVNULL, check=True)
-
-            subprocess.run([ldid, "-S", str(appex / self.DYLIB_NAME)], check=True)
-            if ents.is_file() and ents.stat().st_size > 0:
-                # ldid takes the entitlements path glued to -S, with no space.
-                subprocess.run([ldid, "-S" + str(ents), str(exe)], check=True)
-            else:
-                Log.warn("Could not read the extension's entitlements - signing without them.")
-                subprocess.run([ldid, "-S", str(exe)], check=True)
-            if ents.is_file():
-                ents.unlink()
-
-            # -y keeps the app bundle's symlinks as symlinks.
-            subprocess.run(["zip", "-qry", str(new_ipa), "Payload"], cwd=str(work), check=True)
-            shutil.move(str(new_ipa), str(ipa_abs))
-            Log.info("The extension now carries the bridge.")
-        finally:
-            shutil.rmtree(work, ignore_errors=True)
-            if new_ipa.exists():
-                new_ipa.unlink()
+            # Update only these files, retaining the rest of the archive and
+            # its symlinks. No changes are written until every target is ready.
+            subprocess.run(["zip", "-q", str(ipa_path), *changed], cwd=work, check=True)
+            Log.info("Installed the bridge in " + str(len(targets)) + " extension(s).")
 
 
 class IpaInjector:
@@ -691,13 +705,9 @@ class IpaInjector:
             if icon_merge and os.path.exists(icon_merge):
                 os.remove(icon_merge)
 
-        # The appex is untouched by cyan's -f, so the bridge goes in afterwards.
-        # NSE_BRIDGE=0 skips it.
-        if (os.environ.get("NSE_BRIDGE") or "1") != "0":
-            bridge = NSEBridge(self.paths, self.debug)
-            bridge.inject(ipa_out, bridge.build())
-        else:
-            Log.info("NSE_BRIDGE=0 - skipped the notification-service bridge.")
+        # cyan installs the tweak in the main app. Only the remaining
+        # extensions need the shared storage code.
+        ExtensionBridge(self.paths, self.debug).inject(ipa_out)
 
         Log.info("Done. Injected IPA: " + str(ipa_out))
         return ipa_out
@@ -1157,6 +1167,8 @@ class MessengerPlus:
         Log.blank()
         print("Environment variables:")
         print("  BUNDLE_ID            Override CFBundleIdentifier for the injected IPA")
+        print("  EXTENSION_BRIDGE=0   Skip widgets and other non-service extensions")
+        print("  NSE_BRIDGE=0         Skip the notification service extension only")
         print("  MSGP_CERT_PASSWORD   Password for the signing .p12 (else test/certificate/password.txt, default '1')")
         print("  SSH_HOST             Default device IP for --ssh (same as --host)")
         print("  SSH_KEY              Default SSH private key for --ssh (same as --key)")
